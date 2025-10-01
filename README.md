@@ -129,19 +129,41 @@ This gives you accurate insight into how long PRs have been waiting for review!
 | Variable | Required | Description | Example |
 |----------|----------|-------------|---------|
 | `GITHUB_TOKEN` | Yes | GitHub personal access token | `ghp_xxxxxxxxxxxx` |
+| `GITHUB_API_URL` | No | GitHub Enterprise API URL (omit for github.com) | `https://github.company.com/api/v3` |
 | `REPOSITORIES` | Yes | Comma-separated list of repos | `owner/repo1,owner/repo2` |
 | `SLACK_WEBHOOK_URL` | Yes | Slack incoming webhook URL | `https://hooks.slack.com/services/...` |
+| `ENABLE_PR_THREADS` | No | Post each PR separately for threading | `true` or `false` (default) |
+| `DRY_RUN` | No | Test without posting to Slack | `true` or `false` (default) |
 
 ### Creating a GitHub Token
 
 1. Go to GitHub Settings → Developer settings → Personal access tokens → Tokens (classic)
 2. Generate new token (classic)
-3. Select scopes: 
+3. Select scopes:
    - `repo` (Full control of private repositories)
 4. Generate and copy the token
 5. Store securely in Jenkins credentials
 
 **Note**: The script needs access to the timeline API to determine when PRs became ready for review.
+
+### GitHub Enterprise Setup
+
+If you're using GitHub Enterprise, set the `GITHUB_API_URL` environment variable:
+
+```bash
+# For GitHub Enterprise
+export GITHUB_API_URL="https://github.your-company.com/api/v3"
+
+# For github.com (default - no need to set)
+# Just omit GITHUB_API_URL
+```
+
+In your Jenkinsfile:
+```groovy
+environment {
+    GITHUB_API_URL = 'https://github.your-company.com/api/v3'
+}
+```
 
 ## Slack Output Example
 

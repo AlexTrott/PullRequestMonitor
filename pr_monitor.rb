@@ -12,6 +12,7 @@ require 'time'
 class PRMonitor
   def initialize
     @github_token = ENV['GITHUB_TOKEN']
+    @github_api_url = ENV['GITHUB_API_URL'] # For GitHub Enterprise
     @repositories = ENV.fetch('REPOSITORIES', '').split(',').map(&:strip)
     @slack_webhook_url = ENV['SLACK_WEBHOOK_URL']
     @dry_run = ENV['DRY_RUN']&.match?(/^(true|1|yes)$/i)
@@ -19,7 +20,11 @@ class PRMonitor
 
     validate_configuration!
 
-    @client = Octokit::Client.new(access_token: @github_token)
+    # Configure Octokit client
+    client_options = { access_token: @github_token }
+    client_options[:api_endpoint] = @github_api_url if @github_api_url && !@github_api_url.empty?
+
+    @client = Octokit::Client.new(client_options)
     @client.auto_paginate = true
   end
 

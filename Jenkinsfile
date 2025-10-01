@@ -9,10 +9,19 @@ pipeline {
     environment {
         // Bind GitHub token from Jenkins credentials
         GITHUB_TOKEN = credentials('github-token-id')
+
+        // GitHub Enterprise API URL (optional - omit for github.com)
+        // For GitHub Enterprise, set to: https://github.your-company.com/api/v3
+        GITHUB_API_URL = 'https://github.enterprise.example.com/api/v3'
+
         // Bind Slack webhook URL from Jenkins credentials
         SLACK_WEBHOOK_URL = credentials('slack-webhook-url')
+
         // Configure repositories to monitor
         REPOSITORIES = 'owner/repo1,owner/repo2'
+
+        // Enable separate messages per PR for threading (optional)
+        // ENABLE_PR_THREADS = 'true'
     }
     
     stages {
