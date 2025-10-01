@@ -15,6 +15,7 @@ class PRMonitor
     @repositories = ENV.fetch('REPOSITORIES', '').split(',').map(&:strip)
     @slack_webhook_url = ENV['SLACK_WEBHOOK_URL']
     @dry_run = ENV['DRY_RUN']&.match?(/^(true|1|yes)$/i)
+    @enable_threading = ENV['ENABLE_PR_THREADS']&.match?(/^(true|1|yes)$/i)
 
     validate_configuration!
 
@@ -24,7 +25,14 @@ class PRMonitor
 
   def run
     puts '🚀 Starting PR Monitor...'
-    puts "🔍 Mode: #{@dry_run ? 'DRY RUN (no Slack post)' : 'Live'}"
+    mode = if @dry_run
+             'DRY RUN (no Slack post)'
+           elsif @enable_threading
+             'Live (Separate messages per PR)'
+           else
+             'Live (Single message)'
+           end
+    puts "🔍 Mode: #{mode}"
     puts "📦 Monitoring #{@repositories.size} repositories"
 
     all_prs = []
@@ -156,14 +164,23 @@ class PRMonitor
   end
 
   def send_report(all_prs)
-    # Group PRs by repository
-    prs_by_repo = all_prs.group_by { |pr| pr[:repo] }
-
     # Calculate summary statistics
     total_prs = all_prs.size
     ready_prs = all_prs.reject { |pr| pr[:draft] }.size
     draft_prs = all_prs.count { |pr| pr[:draft] }
     old_prs = all_prs.count { |pr| !pr[:draft] && pr[:days_ready] >= 8 }
+
+    # Choose posting method based on configuration
+    if @enable_threading
+      send_separate_messages(all_prs, total_prs, ready_prs, draft_prs, old_prs)
+    else
+      send_single_message(all_prs, total_prs, ready_prs, draft_prs, old_prs)
+    end
+  end
+
+  def send_single_message(all_prs, total_prs, ready_prs, draft_prs, old_prs)
+    # Group PRs by repository
+    prs_by_repo = all_prs.group_by { |pr| pr[:repo] }
 
     # Build Slack blocks using BlockKit DSL
     blocks = Slack::BlockKit.blocks do |b|
@@ -179,7 +196,7 @@ class PRMonitor
       # PRs by repository
       prs_by_repo.each do |repo, prs|
         b.section do |s|
-          s.mrkdwn(text: "🏢 *#{repo}*")
+          s.mrkdwn(text: "🏢 *#{repo}* (#{prs.size} open PR#{'s' if prs.size != 1})")
         end
 
         prs.each do |pr|
@@ -203,6 +220,98 @@ class PRMonitor
     end
 
     post_to_slack(blocks)
+  end
+
+  def send_separate_messages(all_prs, total_prs, ready_prs, draft_prs, old_prs)
+    # Group PRs by repository
+    prs_by_repo = all_prs.group_by { |pr| pr[:repo] }
+
+    # Build summary message
+    summary_parts = [
+      "Total Open PRs: #{total_prs}",
+      "Ready for Review: #{ready_prs}"
+    ]
+    summary_parts << "Drafts: #{draft_prs}" if draft_prs.positive?
+    summary_parts << "⚠️ Over 7 Days: #{old_prs}" if old_prs.positive?
+
+    summary_blocks = Slack::BlockKit.blocks do |b|
+      b.header(text: '📊 Pull Request Report')
+
+      b.section do |s|
+        s.mrkdwn(text: "_#{Time.now.strftime('%A, %B %d, %Y')}_")
+      end
+
+      b.section do |s|
+        s.mrkdwn(text: "📈 *Summary*\n#{summary_parts.join(' • ')}")
+      end
+
+      b.divider
+    end
+
+    # Post summary message
+    post_to_slack(summary_blocks)
+    sleep(0.5) # Brief pause to ensure message order
+
+    # Post each PR as a separate message
+    prs_by_repo.each do |repo, prs|
+      prs.each do |pr|
+        post_pr_message(pr, repo)
+        sleep(0.3) # Brief pause between messages to avoid rate limits
+      end
+    end
+
+    puts "✅ Posted #{all_prs.size} PRs as separate messages"
+  end
+
+  def post_pr_message(pr, repo)
+    emoji = pr[:draft] ? '📝' : age_emoji(pr[:days_ready])
+
+    # Author and assignees
+    assignee_text = pr[:assignees].empty? ? 'Unassigned' : pr[:assignees].join(', ')
+    context_text = "👤 #{pr[:author]} → 🎯 #{assignee_text}"
+
+    # Days ready
+    days_text = if pr[:draft]
+                  '⏱️ Draft'
+                elsif pr[:days_ready].zero?
+                  '⏱️ Ready today'
+                elsif pr[:days_ready] == 1
+                  '⏱️ 1 day ready'
+                else
+                  "⏱️ #{pr[:days_ready]} days ready"
+                end
+
+    # Build PR message blocks
+    pr_blocks = Slack::BlockKit.blocks do |b|
+      b.section do |s|
+        s.mrkdwn(text: "#{emoji} *<#{pr[:url]}|##{pr[:number]}: #{pr[:title]}>*")
+      end
+
+      # b.rich_text do |rt|
+      #   rt.rich_text_section do |rts|
+      #     # rts.text(text: "👤 #{pr[:author]}\n")
+      #     # rts.text(text: "🎯 #{assignee_text}\n")
+      #     # rts.text(text: "#{days_text}")
+      #     rts.text(text: "👤 #{pr[:author]} ∙ 🎯 #{assignee_text} ∙ #{days_text}")
+      #   end
+      # end
+
+      b.context do |c|
+        c.mrkdwn(text: "👤 *#{pr[:author]}*\n🎯 *#{assignee_text}*\n*#{days_text}*")
+      end
+
+      b.actions do |a|
+        a.button(text: '👁️ View PR', url: pr[:url], action_id: "view_pr_#{pr[:number]}", style: 'primary')
+        a.button(text: '📄 View Files', url: "#{pr[:url]}/files", action_id: "view_files_#{pr[:number]}")
+      end
+      
+      b.divider
+
+    end
+
+    post_to_slack(pr_blocks)
+  rescue StandardError => e
+    puts "  ⚠️  Failed to post PR ##{pr[:number]}: #{e.message}"
   end
 
   def add_pr_blocks(builder, pr)
@@ -230,8 +339,20 @@ class PRMonitor
     end
 
     # Context (author, assignee, days)
+    # builder.context do |c|
+    #   c.mrkdwn(text: "#{context_text} • #{days_text}")
+    # end
+
     builder.context do |c|
-      c.mrkdwn(text: "#{context_text} • #{days_text}")
+      c.mrkdwn(text: "👤 #{pr[:author]}")
+    end
+
+    builder.context do |c|
+      c.mrkdwn(text: "🎯 #{assignee_text}")
+    end
+
+    builder.context do |c|
+      c.mrkdwn(text: "#{days_text}")
     end
 
     # Action buttons
